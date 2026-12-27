@@ -13,6 +13,8 @@
 
 set -uo pipefail
 
+# bin/run-program.sh sends this line before the program starts.
+launched=$'@launched\tprograms.stdout\n'
 exit_code=0
 
 function fail {
@@ -45,6 +47,7 @@ function check {
   exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
   while IFS= read -r line <&3; do
     calls+="${line}"$'\n'
+    [[ "${line}" == @* ]] && continue
     printf '%b\n' "${1:-ok}" >&4
     shift || true
   done
@@ -77,19 +80,19 @@ fi
 rm "${maze_dir}/Main.res"
 
 check "calls carry their lines and replies reach the program" \
-  $'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n' "finished" 3 \
+  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n' "finished" 3 \
   'ok' 'ok' 'ok\ttrue' 'ok'
 
 check "a false reply takes the other branch" \
-  $'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n' "finished" 3 \
+  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n' "finished" 3 \
   'ok' 'ok' 'ok\tfalse' 'ok'
 
 check "an error reply stops the program with exit code 1" \
-  $'program_started\t0\nmove\t3\n' "" 1 \
+  "${launched}"$'program_started\t0\nmove\t3\n' "" 1 \
   'ok' 'error\tYou walked into a wall'
 
 check "a done reply stops the program with exit code 0" \
-  $'program_started\t0\nmove\t3\n' "" 0 \
+  "${launched}"$'program_started\t0\nmove\t3\n' "" 0 \
   'ok' 'done'
 
 name="a compile error names its line and fails the build"
