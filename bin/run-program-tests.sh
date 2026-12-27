@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+
+# Synopsis:
+# Test bin/build-program.sh and bin/run-program.sh with the programs in
+# program-tests, and a stand-in for the caller on the other end of the two
+# named pipes.
+
+# Output:
+# One line per test, and the differences for each test that fails.
+
+# Example:
+# ./bin/run-program-tests.sh
+
+set -uo pipefail
+
+exit_code=0
+
+function fail {
+  echo "${1}: failed"
+  shift
+  printf '%s\n' "$@"
+  exit_code=1
+}
+
+# Each program is built in a copy of its folder, so the tests write nothing
+# outside the temporary directory.
+maze_dir="$(mktemp -d)"
+cp program-tests/maze/* "${maze_dir}"
+broken_dir="$(mktemp -d)"
+cp program-tests/does-not-compile/* "${broken_dir}"
+
+# Runs the built program, answers each call with the next argument (or "ok"
+# once they run out), and compares the calls, the output and the exit code.
+function check {
+  local name="${1}" expected_calls="${2}" expected_output="${3}" expected_exit_code="${4}"
+  shift 4
+  local work_dir line calls="" output actual_exit_code
+  work_dir="$(mktemp -d)"
+  mkfifo "${work_dir}/calls" "${work_dir}/replies"
+
+  INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
+    bin/run-program.sh "${maze_dir}" > "${work_dir}/output" 2>&1 &
+  local pid=$!
+
+  exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
+  while IFS= read -r line <&3; do
+    calls+="${line}"$'\n'
+    printf '%b\n' "${1:-ok}" >&4
+    shift || true
+  done
+  exec 3<&- 4>&-
+
+  wait "${pid}"
+  actual_exit_code=$?
+  output="$(cat "${work_dir}/output")"
+
+  if [[ "${calls}" == "${expected_calls}" && "${output}" == "${expected_output}" && "${actual_exit_code}" == "${expected_exit_code}" ]]; then
+    echo "${name}: passed"
+  else
+    fail "${name}" \
+      "calls: expected $(printf '%q' "${expected_calls}"), got $(printf '%q' "${calls}")" \
+      "output: expected $(printf '%q' "${expected_output}"), got $(printf '%q' "${output}")" \
+      "exit code: expected ${expected_exit_code}, got ${actual_exit_code}"
+  fi
+}
+
+name="a program builds with no output"
+build_output="$(bin/build-program.sh "${maze_dir}" 2>&1)"
+build_exit_code=$?
+if [[ "${build_exit_code}" == 0 && -z "${build_output}" && -f "${maze_dir}/build/Main.res.js" ]]; then
+  echo "${name}: passed"
+else
+  fail "${name}" "exit code: ${build_exit_code}" "output: ${build_output}"
+fi
+
+# The runs below would fail if they built the program again.
+rm "${maze_dir}/Main.res"
+
+check "calls carry their lines and replies reach the program" \
+  $'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n' "finished" 3 \
+  'ok' 'ok' 'ok\ttrue' 'ok'
+
+check "a false reply takes the other branch" \
+  $'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n' "finished" 3 \
+  'ok' 'ok' 'ok\tfalse' 'ok'
+
+check "an error reply stops the program with exit code 1" \
+  $'program_started\t0\nmove\t3\n' "" 1 \
+  'ok' 'error\tYou walked into a wall'
+
+check "a done reply stops the program with exit code 0" \
+  $'program_started\t0\nmove\t3\n' "" 0 \
+  'ok' 'done'
+
+name="a compile error names its line and fails the build"
+build_output="$(bin/build-program.sh "${broken_dir}" 2>&1)"
+build_exit_code=$?
+if [[ "${build_exit_code}" != 0 && "${build_output}" == *"Main.res:3:"* ]]; then
+  echo "${name}: passed"
+else
+  fail "${name}" "exit code: ${build_exit_code}" "output: ${build_output}"
+fi
+
+name="a program that wasn't built doesn't run"
+run_output="$(bin/run-program.sh "${broken_dir}" 2>&1)"
+run_exit_code=$?
+if [[ "${run_exit_code}" == 1 && "${run_output}" == *"Run bin/build-program.sh first"* ]]; then
+  echo "${name}: passed"
+else
+  fail "${name}" "exit code: ${run_exit_code}" "output: ${run_output}"
+fi
+
+exit ${exit_code}

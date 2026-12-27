@@ -66,6 +66,26 @@ There are two scripts you can use to benchmark the test runner:
 These scripts can give a rough estimation of the test runner's performance.
 Bear in mind though that the performance on Exercism's production servers is often lower.
 
+## Run a program
+
+A caller that runs one program several times builds it once, so building and running are two scripts.
+
+`./bin/build-program.sh <program-dir>` compiles the ReScript files in that folder with `rescript build`, with `Main.res` as the entry module.
+The folder holds a `rescript.json` that lists `.` as its sources, builds in-source as CommonJS and uses the `.res.js` suffix.
+The script works on a copy of the folder's files in the folder's `build` folder, and leaves the JavaScript there as `build/Main.res.js`.
+If the program doesn't compile, the script prints the compiler's errors on the error output and exits with the compiler's exit code.
+It prints nothing if the program compiles, and leaves the compiler's warnings out.
+
+A library that needs the line its functions are called from can put `preprocess.js` in the folder.
+After the first build, the script runs it with the path of its copy of the code and the path of the `rescript` command, then builds the copy again.
+
+`./bin/run-program.sh <program-dir>` runs the built program once with `node`.
+The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named pipes before it starts the script.
+The program inherits them, and its library uses them to send each call to the caller and read the reply.
+The program's output, error output and exit code are its own.
+
+`./bin/run-tests-in-docker.sh` also runs `bin/run-program-tests.sh`, which builds and runs the programs in `program-tests/` with a stand-in for the caller.
+
 [test-runners]: https://github.com/exercism/docs/tree/main/building/tooling/test-runners
 [golden]: https://ro-che.info/articles/2017-12-04-golden-tests
 [exercism]: https://exercism.org
