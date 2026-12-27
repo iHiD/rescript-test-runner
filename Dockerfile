@@ -22,6 +22,6 @@ RUN apk add --no-cache bash nodejs jq
 
 WORKDIR /opt/test-runner
 COPY --from=builder /opt/test-runner/node_modules ./node_modules
-COPY bin/run.sh ./bin/run.sh
+COPY bin/run.sh bin/build-program.sh bin/run-program.sh ./bin/
 
 ENTRYPOINT ["/opt/test-runner/bin/run.sh"]
