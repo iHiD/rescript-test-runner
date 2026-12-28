@@ -14,7 +14,7 @@
 set -uo pipefail
 
 # bin/run-program.sh sends this line before the program starts.
-launched=$'@launched\tprograms.stdout\n'
+launched=$'@launched\tprograms.stdout\tprograms.executed_lines\n'
 exit_code=0
 
 function fail {
@@ -30,8 +30,10 @@ maze_dir="$(mktemp -d)"
 cp program-tests/maze/* "${maze_dir}"
 broken_dir="$(mktemp -d)"
 cp program-tests/does-not-compile/* "${broken_dir}"
+lines_dir="$(mktemp -d)"
+cp program-tests/lines/* "${lines_dir}"
 
-# Runs the built program, answers each call with the next argument (or "ok"
+# Runs the built program in program_dir, answers each call with the next argument (or "ok"
 # once they run out), and compares the calls, the output and the exit code.
 function check {
   local name="${1}" expected_calls="${2}" expected_output="${3}" expected_exit_code="${4}"
@@ -41,7 +43,7 @@ function check {
   mkfifo "${work_dir}/calls" "${work_dir}/replies"
 
   INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
-    bin/run-program.sh "${maze_dir}" > "${work_dir}/output" 2>&1 &
+    bin/run-program.sh "${program_dir}" > "${work_dir}/output" 2>&1 &
   local pid=$!
 
   exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
@@ -78,22 +80,34 @@ fi
 
 # The runs below would fail if they built the program again.
 rm "${maze_dir}/Main.res"
+program_dir="${maze_dir}"
 
 check "calls carry their lines and replies reach the program" \
-  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n' "finished" 3 \
+  "${launched}"$'program_started\t0\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t5\nturn_left\t5\n@line_started\t10\n@line_started\t12\n' "finished" 3 \
   'ok' 'ok' 'ok\ttrue' 'ok'
 
 check "a false reply takes the other branch" \
-  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n' "finished" 3 \
+  "${launched}"$'program_started\t0\n@line_started\t3\nmove\t3\n@line_started\t4\ncan_move\t4\n@line_started\t7\nturn_right\t7\n@line_started\t10\n@line_started\t12\n' "finished" 3 \
   'ok' 'ok' 'ok\tfalse' 'ok'
 
 check "an error reply stops the program with exit code 1" \
-  "${launched}"$'program_started\t0\nmove\t3\n' "" 1 \
+  "${launched}"$'program_started\t0\n@line_started\t3\nmove\t3\n' "" 1 \
   'ok' 'error\tYou walked into a wall'
 
 check "a done reply stops the program with exit code 0" \
-  "${launched}"$'program_started\t0\nmove\t3\n' "" 0 \
+  "${launched}"$'program_started\t0\n@line_started\t3\nmove\t3\n' "" 0 \
   'ok' 'done'
+
+# Each line is sent as it starts, and each variable once it has its value.
+# A variable set from a call is sent after the called function's lines.
+if bin/build-program.sh "${lines_dir}" > /dev/null 2>&1; then
+  program_dir="${lines_dir}"
+  check "lines and variables are sent as the program runs" \
+    "${launched}"$'program_started\t0\n@line_started\t10\n@variable_changed\t3\tsteps\t2\n@line_started\t4\n@line_started\t5\nmove\t5\n@line_started\t5\nmove\t5\n@line_started\t7\n@variable_changed\t10\ttotal\t2\n@line_started\t11\ncan_move\t11\n@variable_changed\t11\tfree\tref(true)\n@line_started\t12\n@variable_changed\t12\tfree\tref(false)\n@line_started\t13\n' "2" 0 \
+    'ok' 'ok' 'ok' 'ok\ttrue'
+else
+  fail "lines and variables are sent as the program runs" "the program didn't build"
+fi
 
 name="a compile error names its line and fails the build"
 build_output="$(bin/build-program.sh "${broken_dir}" 2>&1)"

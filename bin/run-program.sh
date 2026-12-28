@@ -21,11 +21,17 @@ if [ $# != 1 ]; then
     exit 1
 fi
 
+# The build leaves the tracer in the folder if the traced copy compiled.
+features='programs.stdout'
+if [ -f "$1/build/WorldsTrace.js" ]; then
+    features+=$'\tprograms.executed_lines'
+fi
+
 # The program inherits this open end of the calls pipe, so a caller that reads
 # the pipe until it closes also reads the program's calls.
 if [ -n "${INTEROP_CALLS:-}" ]; then
     exec 9> "${INTEROP_CALLS}"
-    printf '@launched\tprograms.stdout\n' >&9
+    printf '@launched\t%s\n' "${features}" >&9
 fi
 
 cd "$1" || exit 1
