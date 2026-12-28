@@ -1,0 +1,135 @@
+// Reads the typed tree of Main.res, as the compiler prints it with `bsc -bs-loc -dtypedtree`.
+// The dump gives every expression and pattern its place in the file, and every name
+// the thing it refers to, such as `Stdlib!.Console.log` or `total/1017`.
+//
+// Each line of the dump is one node, and the lines under it that are indented further
+// are its children. A node such as
+//
+//   expression (/build/Main.res[17,247+4]../build/Main.res[17,247+10])
+//
+// is placed from byte 251 to byte 257 of the file: the line's first byte, plus the column.
+const fs = require("fs");
+const path = require("path");
+const { spawnSync } = require("child_process");
+
+const place = /\((\S*?)\[(\d+),(\d+)\+(-?\d+)\]\.\.(\S*?)\[(\d+),(\d+)\+(-?\d+)\]\)( ghost)?/;
+
+// Builds the program's folder with the build's own compiler arguments, and returns the dump's text.
+// The folder must have been built once, so the compiler finds Main.ast and the other modules.
+function dump(buildDir, rescriptDir) {
+  const bin = path.resolve(rescriptDir, "node_modules", ".bin");
+  const args = spawnSync(path.join(bin, "rescript"), ["compiler-args", "Main.res"], { cwd: buildDir, encoding: "utf8" });
+  if (args.status !== 0) throw new Error(`rescript compiler-args failed: ${args.stderr}`);
+  const compilerArgs = JSON.parse(args.stdout).compiler_args;
+  const result = spawnSync(path.join(bin, "bsc"), ["-bs-loc", "-dtypedtree", ...compilerArgs], {
+    cwd: path.join(buildDir, "lib", "bs"),
+    encoding: "utf8",
+    maxBuffer: 1 << 30,
+  });
+  if (result.status !== 0) throw new Error(`bsc -dtypedtree failed: ${result.stderr || result.error}`);
+  return result.stdout + result.stderr;
+}
+
+// Turns the dump's text into a tree of { text, children, loc, ghost }.
+// `loc` is { line, start, end } in bytes of Main.res, for nodes placed in Main.res.
+function parse(text, mainFile) {
+  const root = { text: "", children: [], indent: -1 };
+  const stack = [root];
+  for (const raw of text.split("\n")) {
+    if (raw.trim() === "") continue;
+    const indent = raw.length - raw.trimStart().length;
+    const node = { text: raw.trim(), children: [], indent };
+    const m = node.text.match(place);
+    if (m) {
+      node.ghost = Boolean(m[9]);
+      if (!node.ghost && path.basename(m[1]) === path.basename(mainFile) && m[1] === m[5]) {
+        node.loc = {
+          line: Number(m[2]),
+          start: Number(m[3]) + Number(m[4]),
+          endLine: Number(m[6]),
+          end: Number(m[7]) + Number(m[8]),
+        };
+      }
+    }
+    while (stack.at(-1).indent >= indent) stack.pop();
+    stack.at(-1).children.push(node);
+    stack.push(node);
+  }
+  return root;
+}
+
+function read(buildDir, rescriptDir) {
+  const mainFile = path.join(buildDir, "Main.res");
+  return parse(dump(buildDir, rescriptDir), mainFile);
+}
+
+const isExpression = (node) => node.text.startsWith("expression (");
+const isPattern = (node) => node.text.startsWith("pattern (");
+
+// The word after "Texp_" for an expression, such as "apply" or "let".
+function kind(node) {
+  const line = node.children.find((c) => c.text.startsWith("Texp_"));
+  return line ? line.text.slice(5).split(" ")[0] : "";
+}
+
+function kindLine(node) {
+  return node.children.find((c) => c.text.startsWith("Texp_"));
+}
+
+function hasBraces(node) {
+  return node.children.some((c) => c.text === 'attribute "res.braces"');
+}
+
+// The expressions directly inside a node, in order, without looking inside them.
+function subExpressions(node) {
+  const found = [];
+  const walk = (n) => {
+    for (const c of n.children) {
+      if (isExpression(c)) found.push(c);
+      else if (!isPattern(c)) walk(c);
+    }
+  };
+  walk(node);
+  return found;
+}
+
+// The <case> nodes directly inside a node (a function's parameter, a switch's cases).
+function cases(node) {
+  const found = [];
+  const walk = (n) => {
+    for (const c of n.children) {
+      if (c.text === "<case>") found.push(c);
+      else if (!isExpression(c) && !isPattern(c)) walk(c);
+    }
+  };
+  walk(node);
+  return found.map((c) => ({
+    pattern: c.children.find(isPattern),
+    guard: c.children.find((g) => g.text === "<when>")?.children.find(isExpression),
+    body: c.children.filter(isExpression).at(-1),
+  }));
+}
+
+// The names a pattern binds, as the student wrote them.
+function patternNames(pattern) {
+  const names = [];
+  const walk = (n) => {
+    const m = n.text.match(/^Tpat_(?:var|alias) "([^"/]+)\/\d+"/) || n.text.match(/^Tpat_alias.* "([^"/]+)\/\d+"$/);
+    if (m && !m[1].startsWith("_")) names.push(m[1]);
+    n.children.forEach(walk);
+  };
+  if (pattern) walk(pattern);
+  return [...new Set(names)];
+}
+
+// The name an identifier refers to: a local name such as "total" (with `local` set),
+// or a qualified one such as "Stdlib!.Console.log".
+function identifier(node) {
+  const line = kindLine(node);
+  const m = line && line.text.match(/^Texp_ident "(.*)"$/);
+  if (!m) return null;
+  const local = m[1].match(/^([^.!]+)\/\d+$/);
+  return local ? { name: local[1], local: true } : { name: m[1], local: false };
+}
+
+module.exports = { read, parse, dump, kind, kindLine, hasBraces, subExpressions, cases, patternNames, identifier, isExpression, isPattern };

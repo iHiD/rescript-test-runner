@@ -14,7 +14,7 @@
 set -uo pipefail
 
 # bin/run-program.sh sends this line before the program starts.
-launched=$'@launched\tprograms.stdout\n'
+launched=$'@launched\tprograms.stdout\tprograms.stdout_per_line\n'
 exit_code=0
 
 function fail {
@@ -30,8 +30,10 @@ maze_dir="$(mktemp -d)"
 cp program-tests/maze/* "${maze_dir}"
 broken_dir="$(mktemp -d)"
 cp program-tests/does-not-compile/* "${broken_dir}"
+prints_dir="$(mktemp -d)"
+cp program-tests/prints/* "${prints_dir}"
 
-# Runs the built program, answers each call with the next argument (or "ok"
+# Runs the built program in program_dir, answers each call with the next argument (or "ok"
 # once they run out), and compares the calls, the output and the exit code.
 function check {
   local name="${1}" expected_calls="${2}" expected_output="${3}" expected_exit_code="${4}"
@@ -41,7 +43,7 @@ function check {
   mkfifo "${work_dir}/calls" "${work_dir}/replies"
 
   INTEROP_CALLS="${work_dir}/calls" INTEROP_REPLIES="${work_dir}/replies" \
-    bin/run-program.sh "${maze_dir}" > "${work_dir}/output" 2>&1 &
+    bin/run-program.sh "${program_dir}" > "${work_dir}/output" 2>&1 &
   local pid=$!
 
   exec 3< "${work_dir}/calls" 4> "${work_dir}/replies"
@@ -78,13 +80,14 @@ fi
 
 # The runs below would fail if they built the program again.
 rm "${maze_dir}/Main.res"
+program_dir="${maze_dir}"
 
 check "calls carry their lines and replies reach the program" \
-  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n' "finished" 3 \
+  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_left\t5\n@stdout_written\t10\tfinished\\n\n' "" 3 \
   'ok' 'ok' 'ok\ttrue' 'ok'
 
 check "a false reply takes the other branch" \
-  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n' "finished" 3 \
+  "${launched}"$'program_started\t0\nmove\t3\ncan_move\t4\nturn_right\t7\n@stdout_written\t10\tfinished\\n\n' "" 3 \
   'ok' 'ok' 'ok\tfalse' 'ok'
 
 check "an error reply stops the program with exit code 1" \
@@ -94,6 +97,18 @@ check "an error reply stops the program with exit code 1" \
 check "a done reply stops the program with exit code 0" \
   "${launched}"$'program_started\t0\nmove\t3\n' "" 0 \
   'ok' 'done'
+
+# Each print is sent with the line that names it, even when a call has just
+# returned into that line, or the print is passed as a value.
+# The error output is left as it is.
+if bin/build-program.sh "${prints_dir}" > /dev/null 2>&1; then
+  program_dir="${prints_dir}"
+  check "prints are sent with their lines" \
+    "${launched}"$'program_started\t0\n@stdout_written\t4\tgreeting Bob\\n\n@stdout_written\t8\tHello, Bob\\n\nmove\t9\n@stdout_written\t10\ta\\n\n@stdout_written\t10\tb\\n\n' "to the error output" 0 \
+    'ok' 'ok'
+else
+  fail "prints are sent with their lines" "the program didn't build"
+fi
 
 name="a compile error names its line and fails the build"
 build_output="$(bin/build-program.sh "${broken_dir}" 2>&1)"
