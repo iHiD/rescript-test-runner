@@ -25,9 +25,10 @@ fi
 # the pipe until it closes also reads the program's calls.
 if [ -n "${INTEROP_CALLS:-}" ]; then
     exec 9> "${INTEROP_CALLS}"
-    printf '@launched\tprograms.stdout\n' >&9
+    printf '@launched\tprograms.stdout\tprograms.structured_errors\n' >&9
 fi
 
+root_dir=$(realpath "$(dirname "$0")/..")
 cd "$1" || exit 1
 
 if [ ! -f build/Main.res.js ]; then
@@ -35,4 +36,6 @@ if [ ! -f build/Main.res.js ]; then
     exit 1
 fi
 
-exec node build/Main.res.js
+# bin/runtime-errors.js sends an error that stops the program to the caller,
+# as an @error_raised event and its frames in Main.res.
+exec node -r "${root_dir}/bin/runtime-errors.js" build/Main.res.js
