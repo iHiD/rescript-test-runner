@@ -80,8 +80,11 @@ function bindings(node) {
 // A let made by the compiler for an optional argument has a value with no place in the file.
 const isOptionalArgument = (node) => tree.kind(node) === "let" && bindings(node).every((b) => !b.expr?.loc);
 
+// The compiler places `%raw(`...`)` at the string inside it, and only a string can go there.
+const insideExtension = (loc) => /%%?[\w.]+\(\s*$/.test(source.subarray(Math.max(0, loc.start - 40), loc.start).toString());
+
 function visitBinding({ pattern, expr }) {
-  if (!expr?.loc) return;
+  if (!expr?.loc || insideExtension(expr.loc)) return;
   if (tree.kind(expr) === "function") return visitFunction(expr);
   const line = pattern?.loc?.line ?? expr.loc.line;
   const names = tree.patternNames(pattern).filter(validName);
