@@ -84,7 +84,29 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program inherits them, and its library uses them to send each call to the caller and read the reply.
 The program's output, error output and exit code are its own.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's feature: `@launched`, then `programs.stdout`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.structured_errors`, separated by tabs.
+
+### Errors
+
+With `programs.structured_errors`, the runner sends each error on the calls pipe as an `@error_raised` event.
+
+If the program doesn't compile, `bin/compile-errors.js` reads the compiler's log, `lib/bs/.compiler.log`, and sends one event for each error, with the line, `file`, `start_column`, `end_line`, `end_column` and `raw`.
+
+- A `Syntax error!` gives the kind `syntax`, and only the first one is sent, because the parser's later errors are often caused by it.
+  `We've found a bug for you!` gives the kind `compile`.
+- The compiler counts columns from 1 and ends a span on its last character, so the `end_column` sent is one past it.
+- The message is the compiler's text after the excerpt of the code. ReScript's errors have no names or codes, so the type is empty.
+- Warnings are skipped.
+
+`bin/run-program.sh` loads `bin/runtime-errors.js` with `node -r`.
+If the program throws, it sends `@error_raised` with the kind `runtime`, then one `@error_frame_added` for each frame of `Main.res` on the stack, innermost first, before Node prints the error and exits with code 1.
+
+- A ReScript exception gives its name as the type, such as `TooFar` or `Division_by_zero`, and its arguments as the message, such as `TooFar(4)`.
+  `failwith` and `invalid_arg` give their text as the message.
+  A JavaScript error gives its name, such as `TypeError`, and its message.
+- ReScript 12 writes no source maps, so the stack names lines of `Main.res.js`.
+  If the build added line tracer calls, the nearest one before a frame gives its line in `Main.res`.
+  Otherwise each frame gets the line that defines its function, the top level has no line, and the error gets the line of its innermost frame.
 
 `./bin/run-tests-in-docker.sh` also runs `bin/run-program-tests.sh`, which builds and runs the programs in `program-tests/` with a stand-in for the caller.
 

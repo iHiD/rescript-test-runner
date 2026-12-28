@@ -20,7 +20,7 @@ if [ $# != 1 ]; then
 fi
 
 if [ -n "${INTEROP_CALLS:-}" ]; then
-    printf '@launched\tprograms.stdout\n' > "${INTEROP_CALLS}"
+    printf '@launched\tprograms.stdout\tprograms.structured_errors\n' > "${INTEROP_CALLS}"
 fi
 
 root_dir=$(realpath "$(dirname "$0")/..")
@@ -49,9 +49,11 @@ print_errors() {
         -e '/^Cleaned |^Parsed |^Compiled |^Incremental build failed|Failed to Compile\. See Errors Above|Could not parse Source Files/d' >&2
 }
 
+# bin/compile-errors.js sends each error in the compiler's log to the caller as an @error_raised event.
 build
 if [ ${exit_code} -ne 0 ]; then
     print_errors
+    node "${root_dir}/bin/compile-errors.js" "${build_dir}/lib/bs/.compiler.log"
     exit ${exit_code}
 fi
 
