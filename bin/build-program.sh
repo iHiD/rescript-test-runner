@@ -28,6 +28,18 @@ program_dir=$(realpath "${1%/}") || exit 1
 build_dir="${program_dir}/build"
 rescript="${root_dir}/node_modules/.bin/rescript"
 
+# node_modules/.bin/rescript is a Node script that starts the compiler's own binary,
+# which adds about 100 ms to each build while Node starts. Where the binary is there,
+# the script calls it directly, and tells it where the compiler's run-time library is,
+# as the Node script would.
+for exe in "${root_dir}"/node_modules/@rescript/*/bin/rescript.exe; do
+    if [ -x "${exe}" ]; then
+        rescript="${exe}"
+        RESCRIPT_RUNTIME=$(realpath "${root_dir}/node_modules/@rescript/runtime") && export RESCRIPT_RUNTIME
+        break
+    fi
+done
+
 # The build works on a copy of the code, and leaves the compiled JavaScript next to the copy.
 # The compiler looks for its run-time library in the folder's node_modules.
 rm -rf "${build_dir}"
