@@ -84,7 +84,34 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program inherits them, and its library uses them to send each call to the caller and read the reply.
 The program's output, error output and exit code are its own.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's feature: `@launched`, then `programs.stdout`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.executed_lines`, separated by tabs.
+
+### Lines and variables
+
+With `programs.executed_lines`, the program sends `@line_started` as each line starts, and `@variable_changed` with the line, the name and the value as each variable gets its value.
+
+After the first build, `bin/trace-lines.js` adds tracer calls to the copy of `Main.res`, and the script builds it again before it runs `preprocess.js`.
+It finds each statement with the compiler's typed tree (`bsc -bs-loc -dtypedtree`), which gives the place of every expression and what every name refers to.
+The calls go on the lines they report, so every line keeps its number:
+
+```
+walk(2)                  WorldsTrace.line(8); walk(2)
+let total = count(3)     let total = WorldsTrace.withVars(9, {WorldsTrace.line(9); count(3)}, (total) => {"total": total})
+let walk = steps => {    let walk = steps => {WorldsTrace.vars(3, {"steps": steps}); ...
+while canMove() {        while {WorldsTrace.line(4); canMove()} {
+```
+
+- Parameters, `for` variables and names bound in a `switch` case are sent at the start of the body, with the line of the function or the case.
+- A `let` value is sent once it has its value, so `let total = walk(2)` sends `total` after `walk`'s lines.
+- `x := e` and `r.field = e` send the variable after the statement.
+  A call with a variable as its first argument, such as `xs->Array.push(3)`, sends the variable if its value has changed.
+- A function that calls itself as its last expression still compiles to a loop.
+- `bin/worlds-trace/WorldsTrace.js` writes each event straight to the calls pipe, which `bin/run-program.sh` keeps open as file descriptor 9.
+  It shows values as ReScript writes them, from their JavaScript form, such as `Rect(1, 6)`, `{x: 1, y: 6}`, `list{1, 2}` or `ref(3)`.
+  Some forms are the same in JavaScript, so `Some(3)` shows as `3`, `None` and `()` show as `None`, and a tuple shows as an array.
+  Functions aren't sent.
+- After 10,000 lines the program sends `@lines_stopped` and sends no more lines or variables.
+- If the traced copy doesn't compile, the script builds the code as it was written, and `bin/run-program.sh` leaves `programs.executed_lines` out of `@launched`.
 
 `./bin/run-tests-in-docker.sh` also runs `bin/run-program-tests.sh`, which builds and runs the programs in `program-tests/` with a stand-in for the caller.
 
