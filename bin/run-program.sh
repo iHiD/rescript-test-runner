@@ -21,11 +21,15 @@ if [ $# != 1 ]; then
     exit 1
 fi
 
-# The build leaves the tracer in the folder if the traced copy compiled.
+# The build leaves the tracer and the print hook in the folder if their changed copies compiled.
 features='programs.stdout'
 if [ -f "$1/build/WorldsTrace.js" ]; then
     features+=$'\tprograms.executed_lines'
 fi
+if [ -f "$1/build/WorldsStdout.js" ]; then
+    features+=$'\tprograms.stdout_per_line'
+fi
+features+=$'\tprograms.structured_errors'
 
 # The program inherits this open end of the calls pipe, so a caller that reads
 # the pipe until it closes also reads the program's calls.
@@ -34,6 +38,7 @@ if [ -n "${INTEROP_CALLS:-}" ]; then
     printf '@launched\t%s\n' "${features}" >&9
 fi
 
+root_dir=$(realpath "$(dirname "$0")/..")
 cd "$1" || exit 1
 
 if [ ! -f build/Main.res.js ]; then
@@ -41,4 +46,6 @@ if [ ! -f build/Main.res.js ]; then
     exit 1
 fi
 
-exec node build/Main.res.js
+# bin/runtime-errors.js sends an error that stops the program to the caller,
+# as an @error_raised event and its frames in Main.res.
+exec node -r "${root_dir}/bin/runtime-errors.js" build/Main.res.js

@@ -20,7 +20,7 @@ if [ $# != 1 ]; then
 fi
 
 if [ -n "${INTEROP_CALLS:-}" ]; then
-    printf '@launched\tprograms.stdout\tprograms.executed_lines\n' > "${INTEROP_CALLS}"
+    printf '@launched\tprograms.stdout\tprograms.executed_lines\tprograms.stdout_per_line\tprograms.structured_errors\n' > "${INTEROP_CALLS}"
 fi
 
 root_dir=$(realpath "$(dirname "$0")/..")
@@ -61,27 +61,52 @@ print_errors() {
         -e '/^Cleaned |^Parsed |^Compiled |^Incremental build failed|Failed to Compile\. See Errors Above|Could not parse Source Files/d' >&2
 }
 
+# bin/compile-errors.js sends each error in the compiler's log to the caller as an @error_raised event.
 build
 if [ ${exit_code} -ne 0 ]; then
     print_errors
+    node "${root_dir}/bin/compile-errors.js" "${build_dir}/lib/bs/.compiler.log"
     exit ${exit_code}
 fi
 
 # The program reports each line as it runs, and each variable as it gets its value.
 # bin/trace-lines.js adds tracer calls to the copy of Main.res, and copies the tracer,
 # bin/worlds-trace/, into the folder. The calls go on the lines they report, so every
-# line of the code keeps its number. If the traced copy doesn't compile, the code as it
-# was written is built again, with no tracer, and bin/run-program.sh leaves
-# programs.executed_lines out of the features it sends.
+# line of the code keeps its number.
+#
+# The program sends what it prints as @stdout_written events, with the line of each print.
+# bin/trace-prints.js gives each print in the copy of Main.res the line it is on, and copies
+# bin/worlds-stdout/ into the folder.
+#
+# bin/typed-tree.js reads the typed tree once and makes both tracers' changes to the copy,
+# and the copy is built once. If it doesn't compile, the code as it was written is built
+# again, and each tracer is tried on its own. If the copy that a tracer changed doesn't
+# compile, the copy goes back to how it was before that tracer, and bin/run-program.sh
+# leaves its feature out of the features it sends.
 restore() {
     find "${build_dir}" -maxdepth 1 -type f -delete
     find "${program_dir}" -maxdepth 1 -type f -exec cp {} "${build_dir}/" \;
 }
 
-node "${root_dir}/bin/trace-lines.js" "${build_dir}" "${root_dir}" > /dev/null 2>&1 && build
-if [ ${exit_code} -ne 0 ] || [ ! -f "${build_dir}/WorldsTrace.js" ]; then
+trace() {
+    local saved
+    saved=$(mktemp -d)
+    find "${build_dir}" -maxdepth 1 -type f -exec cp {} "${saved}/" \;
+    node "${root_dir}/bin/${1}" "${build_dir}" "${root_dir}" > /dev/null 2>&1 && build
+    if [ ${exit_code} -ne 0 ] || [ ! -f "${build_dir}/${2}" ]; then
+        find "${build_dir}" -maxdepth 1 -type f -delete
+        find "${saved}" -maxdepth 1 -type f -exec cp {} "${build_dir}/" \;
+        build
+    fi
+    rm -r "${saved}"
+}
+
+node "${root_dir}/bin/typed-tree.js" "${build_dir}" "${root_dir}" trace-lines.js trace-prints.js > /dev/null 2>&1 && build
+if [ ${exit_code} -ne 0 ] || [ ! -f "${build_dir}/WorldsTrace.js" ] || [ ! -f "${build_dir}/WorldsStdout.js" ]; then
     restore
     build
+    trace trace-lines.js WorldsTrace.js
+    trace trace-prints.js WorldsStdout.js
 fi
 
 # ReScript gives a function no way to learn the line it was called from.
