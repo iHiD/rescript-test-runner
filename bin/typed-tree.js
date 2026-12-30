@@ -17,17 +17,38 @@ const place = /\((\S*?)\[(\d+),(\d+)\+(-?\d+)\]\.\.(\S*?)\[(\d+),(\d+)\+(-?\d+)\
 // Builds the program's folder with the build's own compiler arguments, and returns the dump's text.
 // The folder must have been built once, so the compiler finds Main.ast and the other modules.
 function dump(buildDir, rescriptDir) {
-  const bin = path.resolve(rescriptDir, "node_modules", ".bin");
-  const args = spawnSync(path.join(bin, "rescript"), ["compiler-args", "Main.res"], { cwd: buildDir, encoding: "utf8" });
+  const { rescript, bsc, env } = compiler(rescriptDir);
+  const args = spawnSync(rescript, ["compiler-args", "Main.res"], { cwd: buildDir, encoding: "utf8", env });
   if (args.status !== 0) throw new Error(`rescript compiler-args failed: ${args.stderr}`);
   const compilerArgs = JSON.parse(args.stdout).compiler_args;
-  const result = spawnSync(path.join(bin, "bsc"), ["-bs-loc", "-dtypedtree", ...compilerArgs], {
+  if (env.RESCRIPT_RUNTIME && !compilerArgs.includes("-runtime-path")) compilerArgs.unshift("-runtime-path", env.RESCRIPT_RUNTIME);
+  const result = spawnSync(bsc, ["-bs-loc", "-dtypedtree", ...compilerArgs], {
     cwd: path.join(buildDir, "lib", "bs"),
     encoding: "utf8",
     maxBuffer: 1 << 30,
   });
   if (result.status !== 0) throw new Error(`bsc -dtypedtree failed: ${result.stderr || result.error}`);
   return result.stdout + result.stderr;
+}
+
+// The commands in node_modules/.bin are Node scripts that start the compiler's own binaries,
+// and each one takes about 100 ms while Node starts. Where the binaries are there, they are
+// called directly, with the place of the compiler's run-time library, as the Node scripts do.
+function compiler(rescriptDir) {
+  const modules = path.resolve(rescriptDir, "node_modules");
+  const scope = path.join(modules, "@rescript");
+  for (const name of fs.existsSync(scope) ? fs.readdirSync(scope) : []) {
+    const bin = path.join(scope, name, "bin");
+    if (fs.existsSync(path.join(bin, "rescript.exe")) && fs.existsSync(path.join(bin, "bsc.exe"))) {
+      const runtime = fs.realpathSync(path.join(scope, "runtime"));
+      return {
+        rescript: path.join(bin, "rescript.exe"),
+        bsc: path.join(bin, "bsc.exe"),
+        env: { ...process.env, RESCRIPT_RUNTIME: runtime },
+      };
+    }
+  }
+  return { rescript: path.join(modules, ".bin", "rescript"), bsc: path.join(modules, ".bin", "bsc"), env: process.env };
 }
 
 // Turns the dump's text into a tree of { text, children, loc, ghost }.
