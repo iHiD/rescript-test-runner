@@ -84,7 +84,27 @@ The caller sets `INTEROP_CALLS` and `INTEROP_REPLIES` to the paths of two named 
 The program inherits them, and its library uses them to send each call to the caller and read the reply.
 The program's output, error output and exit code are its own.
 
-`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's feature: `@launched`, then `programs.stdout`, separated by tabs.
+`bin/build-program.sh` and `bin/run-program.sh` each start by sending one line on the calls pipe, which names the runner's features: `@launched`, then `programs.stdout` and `programs.stdout_per_line`, separated by tabs.
+
+### Prints and their lines
+
+With `programs.stdout_per_line`, the program sends what it prints as `@stdout_written` events on the calls pipe, with the line of each print, in place of its output.
+
+After the first build, `bin/trace-prints.js` finds each use of the standard print functions in the copy of `Main.res`, with the compiler's typed tree (`bsc -bs-loc -dtypedtree`), and the script builds the copy again before it runs `preprocess.js`.
+Each use is replaced with a function that knows its line, such as `WorldsPrints.L6.log`, defined in a generated `WorldsPrints.res`:
+
+```
+Console.log(greet("Bob"))     WorldsPrints.L6.log(greet("Bob"))
+```
+
+- The functions are `Console.log`, `Console.info` and `Console.debug`, with their `2` to `6` and `Many` forms, and `Js.log`.
+  The compiler resolves each name, so a function of the student's own called `log` is left alone, and `open Console` then `log(x)` is found.
+- The line is fixed where the print is named, so it is right when a call has just returned into the line, and when the print is passed as a value, as in `xs->Array.forEach(Console.log)`.
+- `bin/worlds-stdout/WorldsStdout.js` replaces `console.log`, `console.info` and `console.debug`, and builds the text with Node's `util.format`, as `console.log` does.
+  It writes each event straight to the calls pipe, which `bin/run-program.sh` keeps open as file descriptor 9.
+- A print with no line, such as one from `%raw` code, is sent with an empty line.
+  `Console.error`, `Console.warn` and `Console.table` are left as they are.
+- If the changed copy doesn't compile, the script builds the code as it was written, and `bin/run-program.sh` leaves `programs.stdout_per_line` out of `@launched`.
 
 `./bin/run-tests-in-docker.sh` also runs `bin/run-program-tests.sh`, which builds and runs the programs in `program-tests/` with a stand-in for the caller.
 

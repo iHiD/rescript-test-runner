@@ -20,13 +20,25 @@ if [ $# != 1 ]; then
 fi
 
 if [ -n "${INTEROP_CALLS:-}" ]; then
-    printf '@launched\tprograms.stdout\n' > "${INTEROP_CALLS}"
+    printf '@launched\tprograms.stdout\tprograms.stdout_per_line\n' > "${INTEROP_CALLS}"
 fi
 
 root_dir=$(realpath "$(dirname "$0")/..")
 program_dir=$(realpath "${1%/}") || exit 1
 build_dir="${program_dir}/build"
 rescript="${root_dir}/node_modules/.bin/rescript"
+
+# node_modules/.bin/rescript is a Node script that starts the compiler's own binary,
+# which adds about 100 ms to each build while Node starts. Where the binary is there,
+# the script calls it directly, and tells it where the compiler's run-time library is,
+# as the Node script would.
+for exe in "${root_dir}"/node_modules/@rescript/*/bin/rescript.exe; do
+    if [ -x "${exe}" ]; then
+        rescript="${exe}"
+        RESCRIPT_RUNTIME=$(realpath "${root_dir}/node_modules/@rescript/runtime") && export RESCRIPT_RUNTIME
+        break
+    fi
+done
 
 # The build works on a copy of the code, and leaves the compiled JavaScript next to the copy.
 # The compiler looks for its run-time library in the folder's node_modules.
@@ -55,6 +67,22 @@ if [ ${exit_code} -ne 0 ]; then
     exit ${exit_code}
 fi
 
+# The program sends what it prints as @stdout_written events, with the line of each print.
+# bin/trace-prints.js gives each print in the copy of Main.res the line it is on, and copies
+# bin/worlds-stdout/ into the folder. If the changed copy doesn't compile, the code as it
+# was written is built again, and bin/run-program.sh leaves programs.stdout_per_line out
+# of the features it sends.
+restore() {
+    find "${build_dir}" -maxdepth 1 -type f -delete
+    find "${program_dir}" -maxdepth 1 -type f -exec cp {} "${build_dir}/" \;
+}
+
+node "${root_dir}/bin/trace-prints.js" "${build_dir}" "${root_dir}" > /dev/null 2>&1 && build
+if [ ${exit_code} -ne 0 ] || [ ! -f "${build_dir}/WorldsStdout.js" ]; then
+    restore
+    build
+fi
+
 # ReScript gives a function no way to learn the line it was called from.
 # A library that needs the line can put preprocess.js in the folder.
 # It gets the path of the copy of the code and the path of the rescript
@@ -65,8 +93,7 @@ fi
 if [ -f "${program_dir}/preprocess.js" ]; then
     node "${program_dir}/preprocess.js" "${build_dir}" "${rescript}" >&2 && build
     if [ ${exit_code} -ne 0 ]; then
-        find "${build_dir}" -maxdepth 1 -type f -delete
-        find "${program_dir}" -maxdepth 1 -type f -exec cp {} "${build_dir}/" \;
+        restore
         build
         [ ${exit_code} -ne 0 ] && print_errors
     fi
