@@ -3,6 +3,8 @@
 //
 //   node trace-lines.js <folder with the built copy of the code> <the runner's folder>
 //
+// bin/typed-tree.js can also make its edits together with another tracer's, from one read of the tree.
+//
 // The compiler's typed tree gives the place of every statement, so the calls go in as text,
 // on the lines they report, and every line and column the student wrote stays on its line.
 //
@@ -19,14 +21,10 @@ const fs = require("fs");
 const path = require("path");
 const tree = require("./typed-tree.js");
 
-const [buildDir, rootDir] = process.argv.slice(2);
-const mainFile = path.join(buildDir, "Main.res");
-const source = fs.readFileSync(mainFile);
-const root = tree.read(buildDir, rootDir);
-
 const T = "WorldsTrace";
-const insertions = [];
-let seq = 0;
+let source;
+let insertions;
+let seq;
 
 // Text that opens goes in the order it was added, so an outer `{` comes before an inner one.
 // Text that closes goes in the reverse order, so an inner `}` comes before an outer one.
@@ -253,17 +251,22 @@ function visitStructure(node, ctx) {
   }
 }
 
-visitStructure(root, { lastLine: null });
-
-insertions.sort((a, b) => a.pos - b.pos || (a.close === b.close ? (a.close ? b.seq - a.seq : a.seq - b.seq) : a.close ? -1 : 1));
-const parts = [];
-let at = 0;
-for (const { pos, text } of insertions) {
-  parts.push(source.subarray(at, pos), Buffer.from(text));
-  at = pos;
+// Returns the tracer's edits for bin/typed-tree.js to make.
+function traceLines(root, mainSource) {
+  source = mainSource;
+  insertions = [];
+  seq = 0;
+  visitStructure(root, { lastLine: null });
+  const files = {};
+  for (const file of ["WorldsTrace.res", "WorldsTrace.js"]) {
+    files[file] = fs.readFileSync(path.join(__dirname, "worlds-trace", file));
+  }
+  return { edits: insertions.map(({ pos, text, close, seq }) => ({ start: pos, end: pos, text, close, seq })), files };
 }
-parts.push(source.subarray(at));
-fs.writeFileSync(mainFile, Buffer.concat(parts));
-for (const file of ["WorldsTrace.res", "WorldsTrace.js"]) {
-  fs.copyFileSync(path.join(__dirname, "worlds-trace", file), path.join(buildDir, file));
+
+module.exports = traceLines;
+
+if (require.main === module) {
+  const [buildDir, rootDir] = process.argv.slice(2);
+  tree.rewrite(buildDir, rootDir, [traceLines]);
 }
