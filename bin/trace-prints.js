@@ -2,6 +2,8 @@
 //
 //   node trace-prints.js <folder with the built copy of the code> <the runner's folder>
 //
+// bin/typed-tree.js can also make its edits together with another tracer's, from one read of the tree.
+//
 // The compiler's typed tree says where Main.res names each of the standard print functions,
 // so a function of the student's own called `log` is left alone. Each use is replaced with
 // a function of WorldsPrints.res that knows its line:
@@ -18,11 +20,6 @@ const fs = require("fs");
 const path = require("path");
 const tree = require("./typed-tree.js");
 
-const [buildDir, rootDir] = process.argv.slice(2);
-const mainFile = path.join(buildDir, "Main.res");
-const source = fs.readFileSync(mainFile);
-const root = tree.read(buildDir, rootDir);
-
 // The functions that print to the output, with how many arguments each takes.
 const prints = new Map();
 for (const name of ["log", "info", "debug"]) {
@@ -36,40 +33,44 @@ prints.set("Js!.log", { name: "jsLog", call: "Js.log", arity: 1 });
 prints.set("Js!.logMany", { name: "jsLogMany", call: "Js.logMany", arity: 1 });
 for (let n = 2; n <= 4; n++) prints.set(`Js!.log${n}`, { name: `jsLog${n}`, call: `Js.log${n}`, arity: n });
 
-const uses = [];
-const walk = (node) => {
-  if (tree.isExpression(node) && node.loc) {
-    const id = tree.identifier(node);
-    const print = id && !id.local && prints.get(id.name);
-    if (print) uses.push({ ...node.loc, print });
+// Returns the tracer's edits for bin/typed-tree.js to make.
+function tracePrints(root) {
+  const uses = [];
+  const walk = (node) => {
+    if (tree.isExpression(node) && node.loc) {
+      const id = tree.identifier(node);
+      const print = id && !id.local && prints.get(id.name);
+      if (print) uses.push({ ...node.loc, print });
+    }
+    node.children.forEach(walk);
+  };
+  walk(root);
+
+  // One module for each line that prints, with the print functions used on it.
+  const lines = new Map();
+  for (const { line, print } of uses) {
+    if (!lines.has(line)) lines.set(line, new Map());
+    lines.get(line).set(print.name, print);
   }
-  node.children.forEach(walk);
-};
-walk(root);
-
-// One module for each line that prints, with the print functions used on it.
-const lines = new Map();
-for (const { line, print } of uses) {
-  if (!lines.has(line)) lines.set(line, new Map());
-  lines.get(line).set(print.name, print);
-}
-const modules = [...lines].map(([line, used]) => {
-  const functions = [...used.values()].map(({ name, call, arity }) => {
-    const args = Array.from({ length: arity }, (_, i) => `a${i}`).join(", ");
-    return `  let ${name} = (${args}) => WorldsStdout.at(${line}, () => ${call}(${args}))\n`;
+  const modules = [...lines].map(([line, used]) => {
+    const functions = [...used.values()].map(({ name, call, arity }) => {
+      const args = Array.from({ length: arity }, (_, i) => `a${i}`).join(", ");
+      return `  let ${name} = (${args}) => WorldsStdout.at(${line}, () => ${call}(${args}))\n`;
+    });
+    return `module L${line} = {\n${functions.join("")}}\n`;
   });
-  return `module L${line} = {\n${functions.join("")}}\n`;
-});
 
-const parts = [];
-let at = 0;
-for (const { line, start, end, print } of uses.sort((a, b) => a.start - b.start)) {
-  parts.push(source.subarray(at, start), Buffer.from(`WorldsPrints.L${line}.${print.name}`));
-  at = end;
+  const edits = uses.map(({ line, start, end, print }) => ({ start, end, text: `WorldsPrints.L${line}.${print.name}` }));
+  const files = { "WorldsPrints.res": modules.join("") };
+  for (const file of ["WorldsStdout.res", "WorldsStdout.js"]) {
+    files[file] = fs.readFileSync(path.join(__dirname, "worlds-stdout", file));
+  }
+  return { edits, files };
 }
-parts.push(source.subarray(at));
-fs.writeFileSync(mainFile, Buffer.concat(parts));
-fs.writeFileSync(path.join(buildDir, "WorldsPrints.res"), modules.join(""));
-for (const file of ["WorldsStdout.res", "WorldsStdout.js"]) {
-  fs.copyFileSync(path.join(__dirname, "worlds-stdout", file), path.join(buildDir, file));
+
+module.exports = tracePrints;
+
+if (require.main === module) {
+  const [buildDir, rootDir] = process.argv.slice(2);
+  tree.rewrite(buildDir, rootDir, [tracePrints]);
 }

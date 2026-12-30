@@ -153,4 +153,48 @@ function identifier(node) {
   return local ? { name: local[1], local: true } : { name: m[1], local: false };
 }
 
-module.exports = { read, parse, dump, kind, kindLine, hasBraces, subExpressions, cases, patternNames, identifier, isExpression, isPattern };
+// Changes the build's copy of Main.res with one or more tracers, from one read of its typed tree:
+//
+//   node typed-tree.js <folder with the built copy of the code> <the runner's folder> trace-lines.js trace-prints.js
+//
+// Each tracer is a function of the tree and the source. It returns its edits, each with the bytes
+// of the source it replaces, from `start` to `end`, and the files it adds to the folder:
+//
+//   { edits: [{ start: 120, end: 120, text: "WorldsTrace.line(8); " }], files: { "WorldsTrace.res": "..." } }
+//
+// An edit that inserts text, with `start` equal to `end`, can be an opening or a `close`. Openings
+// at one place go in the order of their `seq`, so an outer `{` comes before an inner one, and
+// closings go in the reverse order, so an inner `}` comes before an outer one. Closings go before
+// openings, and both go before text that replaces the bytes there. If two edits change the same
+// bytes, the tracers can't be used together, and the copy is left as it was.
+function rewrite(buildDir, rescriptDir, tracers) {
+  const mainFile = path.join(buildDir, "Main.res");
+  const source = fs.readFileSync(mainFile);
+  const root = read(buildDir, rescriptDir);
+  const edits = [];
+  const files = {};
+  tracers.forEach((tracer, order) => {
+    const result = tracer(root, source);
+    result.edits.forEach((edit, i) => edits.push({ seq: i, ...edit, order }));
+    Object.assign(files, result.files);
+  });
+  const rank = (e) => (e.start < e.end ? 2 : e.close ? 0 : 1);
+  edits.sort((a, b) => a.start - b.start || rank(a) - rank(b) || a.order - b.order || (a.close ? b.seq - a.seq : a.seq - b.seq));
+  const parts = [];
+  let at = 0;
+  for (const { start, end, text } of edits) {
+    if (start < at) throw new Error(`two edits change the bytes at ${start}`);
+    parts.push(source.subarray(at, start), Buffer.from(text));
+    at = end;
+  }
+  parts.push(source.subarray(at));
+  fs.writeFileSync(mainFile, Buffer.concat(parts));
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(buildDir, name), content);
+}
+
+module.exports = { read, parse, dump, rewrite, kind, kindLine, hasBraces, subExpressions, cases, patternNames, identifier, isExpression, isPattern };
+
+if (require.main === module) {
+  const [buildDir, rescriptDir, ...names] = process.argv.slice(2);
+  rewrite(buildDir, rescriptDir, names.map((name) => require(path.join(__dirname, name))));
+}
